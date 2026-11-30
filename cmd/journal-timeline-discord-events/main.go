@@ -110,7 +110,7 @@ func request(method, address string, payload any, wantStatus int, into any) (fou
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
-	if response.StatusCode == http.StatusNotFound && method == http.MethodGet {
+	if response.StatusCode == http.StatusNotFound && method == http.MethodGet && serviceSaysNotFound(answer) {
 		return false, nil
 	}
 	if response.StatusCode != wantStatus {
@@ -122,6 +122,18 @@ func request(method, address string, payload any, wantStatus int, into any) (fou
 		}
 	}
 	return true, nil
+}
+
+// serviceSaysNotFound reports whether a 404 body is the service's own
+// miss: people-store, journal-store and discord-signup-store each answer
+// one as a JSON object with an "error". Go's router answers a route it does
+// not have with the text "404 page not found", which means the address is
+// wrong, not that the record is missing, so that 404 stays an error.
+func serviceSaysNotFound(body []byte) bool {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &answer) == nil && answer.Error != ""
 }
 
 func mustGet(address string, into any) error {
