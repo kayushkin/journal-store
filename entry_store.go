@@ -444,10 +444,14 @@ func (s *Store) ListRevisions(id string, limit, offset int) ([]Revision, error) 
 	if _, err := getRow(s.db, id); err != nil {
 		return nil, err
 	}
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`SELECT revision_id, reason, replaced_at, entry_id, kind, title, body, written_at, visibility,
 		published_at, slug, tags, about_ref, source, source_ref, source_hash, created_at, updated_at, deleted_at
 		FROM entry_revisions WHERE entry_id = ? ORDER BY revision_id DESC LIMIT ? OFFSET ?`,
-		id, pageLimit(limit), max(offset, 0))
+		id, limit, max(offset, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -472,11 +476,22 @@ const (
 	maximumPageLimit = 500
 )
 
-func pageLimit(limit int) int {
-	if limit <= 0 {
-		return defaultPageLimit
+// pageLimit turns a caller's limit into a page size: no limit (zero) is
+// defaultPageLimit, and one over maximumPageLimit is an error. Shrinking it to
+// the maximum would hand a caller that pages until a short page fewer rows
+// than it asked for, and it would stop early.
+func pageLimit(limit int) (int, error) {
+	return limitWithin(limit, defaultPageLimit, maximumPageLimit)
+}
+
+func limitWithin(limit, defaultLimit, maximum int) (int, error) {
+	switch {
+	case limit == 0:
+		return defaultLimit, nil
+	case limit < 0 || limit > maximum:
+		return 0, fmt.Errorf("%w: limit must be between 1 and %d, got %d", ErrInvalidParameter, maximum, limit)
 	}
-	return min(limit, maximumPageLimit)
+	return limit, nil
 }
 
 // searchExpression turns what a person typed into a safe FTS5 query: each word
@@ -538,7 +553,11 @@ func (s *Store) List(filter Filter) ([]Entry, error) {
 	if expression := searchExpression(filter.Query); expression != "" {
 		where, args = append(where, "seq IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)"), append(args, expression)
 	}
-	args = append(args, pageLimit(filter.Limit), max(filter.Offset, 0))
+	limit, err := pageLimit(filter.Limit)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, limit, max(filter.Offset, 0))
 	rows, err := s.db.Query(`SELECT `+entryColumns+` FROM entries WHERE `+strings.Join(where, " AND ")+
 		` ORDER BY written_at DESC, seq DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
@@ -549,6 +568,10 @@ func (s *Store) List(filter Filter) ([]Entry, error) {
 
 // ListPublished returns live published entries, newest published first.
 func (s *Store) ListPublished(tag string, limit, offset int) ([]Entry, error) {
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
 	query := `SELECT ` + entryColumns + ` FROM entries WHERE visibility = ? AND deleted_at = 0`
 	args := []any{VisibilityPublished}
 	if tag != "" {
@@ -556,7 +579,7 @@ func (s *Store) ListPublished(tag string, limit, offset int) ([]Entry, error) {
 		args = append(args, tag)
 	}
 	rows, err := s.db.Query(query+` ORDER BY published_at DESC, seq DESC LIMIT ? OFFSET ?`,
-		append(args, pageLimit(limit), max(offset, 0))...)
+		append(args, limit, max(offset, 0))...)
 	if err != nil {
 		return nil, err
 	}
@@ -576,11 +599,15 @@ func (s *Store) GetPublished(slug string) (*Entry, error) {
 // Backlinks lists the live entries whose body mentions ref, newest written
 // first, each with its mentions of ref. ref is matched exactly.
 func (s *Store) Backlinks(ref string, limit, offset int) ([]Backlink, error) {
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`SELECT `+entryColumns+` FROM entries
 		WHERE deleted_at = 0 AND (id IN (SELECT entry_id FROM mentions WHERE entity_ref = ?)
 			OR id IN (SELECT i.timeline_id FROM timeline_items i JOIN timeline_item_mentions m ON m.item_id = i.id
 				WHERE i.deleted_at = 0 AND m.entity_ref = ?))
-		ORDER BY written_at DESC, seq DESC LIMIT ? OFFSET ?`, ref, ref, pageLimit(limit), max(offset, 0))
+		ORDER BY written_at DESC, seq DESC LIMIT ? OFFSET ?`, ref, ref, limit, max(offset, 0))
 	if err != nil {
 		return nil, err
 	}

@@ -263,7 +263,11 @@ func (s *Store) OverlayTimelineItems(timelineIDs []string, from, to int64, limit
 		args = append(args, to)
 	}
 	query += ` ORDER BY occurred_at, seq LIMIT ? OFFSET ?`
-	args = append(args, overlayLimit(limit), max(offset, 0))
+	limit, err := overlayLimit(limit)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, limit, max(offset, 0))
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -278,11 +282,10 @@ const (
 	maximumOverlayLimit = 2000
 )
 
-func overlayLimit(limit int) int {
-	if limit <= 0 {
-		return defaultOverlayLimit
-	}
-	return min(limit, maximumOverlayLimit)
+// overlayLimit is pageLimit for the overlay: a limit over
+// maximumOverlayLimit is an error, never a quietly shorter page.
+func overlayLimit(limit int) (int, error) {
+	return limitWithin(limit, defaultOverlayLimit, maximumOverlayLimit)
 }
 
 // PatchTimelineItem changes the fields the patch names on a live item.
@@ -379,10 +382,14 @@ func (s *Store) ListTimelineItemRevisions(id string, limit, offset int) ([]Timel
 	if _, err := getTimelineItemRow(s.db, id); err != nil {
 		return nil, err
 	}
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`SELECT revision_id, reason, replaced_at, item_id, timeline_id, occurred_at, ends_at,
 		precision, title, body, sources, created_at, updated_at, deleted_at
 		FROM timeline_item_revisions WHERE item_id = ? ORDER BY revision_id DESC LIMIT ? OFFSET ?`,
-		id, pageLimit(limit), max(offset, 0))
+		id, limit, max(offset, 0))
 	if err != nil {
 		return nil, err
 	}
